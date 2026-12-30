@@ -16,7 +16,10 @@ concurrency:
   group: deploy-production
 
 env:
-  IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/campus-library
+  DOCKERHUB_USERNAME: azamkhan9714
+  IMAGE: azamkhan9714/campus-library
+  AZURE_RESOURCE_GROUP: rg-campus-library
+  AZURE_WEBAPP_NAME: campus-library-ad043e
 
 jobs:
   ci:
@@ -31,7 +34,7 @@ jobs:
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: ${{ env.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Name the image after the commit
         run: echo "TAG=gha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
@@ -65,7 +68,5 @@ jobs:
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Deploy and verify
         env:
-          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
-          AZURE_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
           ROLLBACK_TAG: ${{ inputs.rollback_tag }}
         run: scripts/deploy.sh "$IMAGE" "${ROLLBACK_TAG:-gha-${GITHUB_SHA::7}}"

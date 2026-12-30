@@ -24,7 +24,6 @@ if [[ -z ${DOCKERHUB_USERNAME:-}${MY_IP:-} && -f $answers ]]; then source "$answ
 printf 'DOCKERHUB_USERNAME=%s\nMY_IP=%s\n' "$DOCKERHUB_USERNAME" "$MY_IP" > "$answers"
 
 RG=${RG:-rg-campus-library}
-read -ra VM_SIZES <<<"${VM_SIZE:-Standard_B2s Standard_B2as_v2 Standard_B2s_v2 Standard_D2s_v3}"
 SUB=$(az account show --query id -o tsv)
 TENANT=$(az account show --query tenantId -o tsv)
 suffix=$(printf %s "$SUB$GITHUB_REPO" | sha256sum | cut -c1-6)   # globally unique, same on every run
@@ -111,6 +110,21 @@ trust() {
 trust github-ids "$subject_ids"
 trust github-names "$subject_names"
 
+github_values() {
+  cat <<VALUES
+GitHub repository VARIABLES (Settings > Secrets and variables > Actions > Variables).
+These are identifiers, not passwords:
+  AZURE_CLIENT_ID=$CLIENT_ID
+  AZURE_TENANT_ID=$TENANT
+  AZURE_SUBSCRIPTION_ID=$SUB
+  AZURE_RESOURCE_GROUP=$RG
+  AZURE_WEBAPP_NAME=$APP
+  DOCKERHUB_USERNAME=$DOCKERHUB_USERNAME
+VALUES
+}
+step "GitHub Actions can deploy now. You can enter these while the VM is created."
+github_values
+
 step "Jenkins VM"
 VM=$(az vm list -g "$RG" --query "[?provisioningState=='Succeeded'].name | [0]" -o tsv)
 if [[ -z $VM ]]; then
@@ -129,24 +143,40 @@ docker run -d --name jenkins --restart unless-stopped -p 8080:8080 \\
   campus-jenkins
 VMSCRIPT
   # The VM signs in to Azure with its own managed identity, limited to web apps in this group.
+  # Ask Azure which small x64 sizes (2 CPUs, 4 to 8 GB) this subscription may use, cheapest families first.
   create_vm() {
-    local size region
-    for region in "${regions[@]}"; do
-      for size in "${VM_SIZES[@]}"; do
-        echo "Trying $size in $region"
-        VM=vm-jenkins-$region
-        if az vm create -g "$RG" -n "$VM" -l "$region" --image Canonical:ubuntu-24_04-lts:server:latest --size "$size" \
-          --admin-username azureuser --generate-ssh-keys --public-ip-sku Standard \
-          --public-ip-address-dns-name "jenkins-$suffix" --nsg "nsg-$VM" --nsg-rule NONE \
-          --assign-identity '[system]' --role "Website Contributor" --scope "$RG_ID" \
-          --custom-data infra/jenkins-vm.generated.sh -o none 2>"$errors"; then
-          echo "Created $size in $region"
-          return
-        fi
-      done
-    done
+    local size region reason tries=0
+    echo "Asking Azure which server sizes this subscription can use (about a minute)"
+    az vm list-skus --resource-type virtualMachines -o json 2>"$errors" | jq -r --arg want "${VM_SIZE:-}" \
+      --argjson regions "$(printf '%s\n' "${regions[@]}" | jq -R . | jq -s .)" '
+      ["Standard_B2s","Standard_B2als_v2","Standard_B2ls_v2","Standard_B2as_v2","Standard_B2s_v2","Standard_F2s_v2",
+       "Standard_D2as_v4","Standard_D2as_v5","Standard_D2s_v3","Standard_D2s_v4","Standard_D2s_v5","Standard_D2ds_v4"] as $known
+      | (if $want == "" then $known else [$want] end) as $sizes
+      | [.[] | select(any(.restrictions[]?; .type == "Location") | not)
+          | .name as $n | .locations[] | ascii_downcase as $r
+          | {n: $n, r: $r, s: ($sizes | index($n)), p: ($regions | index($r))}
+          | select(.s != null and .p != null)]
+      | sort_by(.s, .p)[] | "\(.n) \(.r)"' > infra/sizes.generated.txt
+    echo "Azure lists $(wc -l < infra/sizes.generated.txt) usable size and region pairs"
+    while read -r size region <&3; do
+      if ((++tries > 25)); then break; fi
+      echo "Trying $size in $region"
+      VM=vm-jenkins-$region
+      if az vm create -g "$RG" -n "$VM" -l "$region" --image Canonical:ubuntu-24_04-lts:server:latest --size "$size" \
+        --admin-username azureuser --generate-ssh-keys --public-ip-sku Standard \
+        --public-ip-address-dns-name "jenkins-$suffix" --nsg "nsg-$VM" --nsg-rule NONE \
+        --assign-identity '[system]' --role "Website Contributor" --scope "$RG_ID" \
+        --custom-data infra/jenkins-vm.generated.sh -o none 2>"$errors"; then
+        echo "Created $size in $region"
+        return
+      fi
+      reason=$(grep -vi '^warning' "$errors" | tr -s '\n ' ' ' || true)
+      echo "  refused: ${reason:0:260}"
+      # Only capacity and quota problems can be solved by another size or region.
+      grep -qiE 'SkuNotAvailable|quota|capacity|Allocation|not available|cores' "$errors" || break
+    done 3< infra/sizes.generated.txt
     cat "$errors" >&2
-    echo "ERROR: no region accepted the Jenkins VM. The last reason is above." >&2
+    echo "ERROR: could not create the Jenkins VM. The last reason is above." >&2
     return 1
   }
   create_vm
@@ -167,14 +197,7 @@ VM_HOST=$(az vm show -d -g "$RG" -n "$VM" --query fqdns -o tsv)
 cat <<DONE
 
 ================ DONE: copy everything below ================
-GitHub repository VARIABLES (Settings > Secrets and variables > Actions > Variables).
-These are identifiers, not passwords:
-  AZURE_CLIENT_ID=$CLIENT_ID
-  AZURE_TENANT_ID=$TENANT
-  AZURE_SUBSCRIPTION_ID=$SUB
-  AZURE_RESOURCE_GROUP=$RG
-  AZURE_WEBAPP_NAME=$APP
-  DOCKERHUB_USERNAME=$DOCKERHUB_USERNAME
+$(github_values)
 
 Application:     https://$APP_HOST
 Jenkins:         http://$VM_HOST:8080   (ready about 10 minutes after the VM is created)

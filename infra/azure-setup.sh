@@ -2,16 +2,20 @@
 # Creates everything this project needs in Azure. Safe to run again if a step fails.
 # Run it in Azure Cloud Shell (Bash) from the repository folder:
 #
-#   GITHUB_REPO=owner/repo DOCKERHUB_USERNAME=me MY_IP=1.2.3.4 ./infra/azure-setup.sh
+#   bash infra/azure-setup.sh
 #
+# It asks for your Docker Hub username and MY_IP, unless you set them as variables first.
 # MY_IP is your own public IP (search "what is my ip" on your computer). Only that address
-# and GitHub's webhook servers can reach Jenkins. Optional: LOCATION, VM_SIZE.
+# and GitHub's webhook servers can reach Jenkins. Optional: GITHUB_REPO, LOCATION, VM_SIZE.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-: "${GITHUB_REPO:?Set GITHUB_REPO=owner/repo}"
-: "${DOCKERHUB_USERNAME:?Set DOCKERHUB_USERNAME}"
-: "${MY_IP:?Set MY_IP to your public IPv4 address}"
+if [[ -z ${GITHUB_REPO:-} ]]; then
+  GITHUB_REPO=$(git remote get-url origin | sed -E 's#.*github\.com[:/]##; s#\.git$##')
+fi
+[[ -n ${DOCKERHUB_USERNAME:-} ]] || read -rp "Docker Hub username: " DOCKERHUB_USERNAME
+[[ -n ${MY_IP:-} ]] || read -rp "Your public IP address: " MY_IP
+[[ $DOCKERHUB_USERNAME =~ ^[a-z0-9_-]+$ ]] || { echo "Enter your Docker Hub username in small letters" >&2; exit 1; }
 [[ $MY_IP =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo "MY_IP must be an IPv4 address like 203.0.113.7" >&2; exit 1; }
 
 RG=${RG:-rg-campus-library}

@@ -60,10 +60,10 @@ If both pipelines run for one push, whichever finishes last is the one left runn
 In [Azure Cloud Shell](https://shell.azure.com) (Bash), clone this repository, enter its folder, and run:
 
 ```bash
-GITHUB_REPO=owner/repo DOCKERHUB_USERNAME=your-name MY_IP=your.public.ip ./infra/azure-setup.sh
+bash infra/azure-setup.sh
 ```
 
-It creates the web app, the Jenkins VM, both identities and a health alert, then prints the values to enter in GitHub.
+It asks for your Docker Hub username and public IP address, creates the web app, the Jenkins VM, both identities and a health alert, then prints the values to enter in GitHub.
 
 ### Recover from a bad release
 

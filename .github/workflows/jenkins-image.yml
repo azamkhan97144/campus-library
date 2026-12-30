@@ -1,0 +1,31 @@
+name: Check Jenkins setup
+
+# Proves that the Jenkins server image builds and that Jenkins accepts our Jenkinsfile.
+on:
+  push:
+    paths: [jenkins/**, Jenkinsfile, .github/workflows/jenkins-image.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the Jenkins image
+        run: docker build -t campus-jenkins jenkins
+      - name: Check the tools the pipeline uses
+        run: |
+          docker run --rm --entrypoint bash campus-jenkins -ec '
+            az version; docker --version; docker buildx version; git --version
+            python3 -m venv /tmp/v && /tmp/v/bin/pip --version'
+      - name: Start Jenkins and validate the Jenkinsfile
+        run: |
+          docker run -d --name jenkins -p 8080:8080 -e JAVA_OPTS=-Djenkins.install.runSetupWizard=false campus-jenkins
+          curl -s -o /dev/null --retry 40 --retry-delay 3 --retry-all-errors -f http://localhost:8080/login || { docker logs jenkins; exit 1; }
+          docker logs jenkins 2>&1 | grep -i "failed loading plugin" && exit 1
+          result=$(curl -s -F "jenkinsfile=<Jenkinsfile" http://localhost:8080/pipeline-model-converter/validate)
+          echo "$result"
+          grep -q "successfully validated" <<<"$result"

@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+*.db
+.env
+tests
+docs
+infra
+jenkins
+reports
+Jenkinsfile
+README.md

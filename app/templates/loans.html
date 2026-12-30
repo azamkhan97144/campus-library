@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Loans{% endblock %}
+{% block content %}
+<h1>Loans</h1>
+<form class="row" method="post">
+  <label>Book <select name="book_id" required>
+    {% for book in books %}<option value="{{ book.id }}">{{ book.title }}</option>{% endfor %}</select></label>
+  <label>Member <select name="member_id" required>
+    {% for member in members %}<option value="{{ member.id }}">{{ member.name }}</option>{% endfor %}</select></label>
+  <button>Lend for {{ loan_days }} days</button>
+</form>
+<table>
+  <tr><th>Book</th><th>Member</th><th>Borrowed</th><th>Due</th><th>Status</th></tr>
+  {% for loan in loans %}
+  <tr><td>{{ loan.title }}</td><td>{{ loan.member }}</td><td>{{ loan.borrowed_on }}</td><td>{{ loan.due_on }}</td>
+    <td>{% if loan.returned_on %}Returned {{ loan.returned_on }}{% else %}{{ "Overdue" if loan.overdue }}
+      <form method="post" action="{{ url_for('loans.give_back', loan_id=loan.id) }}"><button>Return</button></form>{% endif %}</td></tr>
+  {% else %}<tr><td colspan="5">No loans yet.</td></tr>{% endfor %}
+</table>
+{% endblock %}

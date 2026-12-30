@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Dashboard{% endblock %} · Campus Library</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header>
+    <a class="brand" href="{{ url_for('dashboard') }}">Campus Library</a>
+    <nav>
+      <a href="{{ url_for('books.index') }}">Books</a>
+      <a href="{{ url_for('members.index') }}">Members</a>
+      <a href="{{ url_for('loans.index') }}">Loans</a>
+    </nav>
+  </header>
+  <main>
+    {% for category, message in get_flashed_messages(with_categories=true) %}
+    <p class="flash {{ category }}" role="status">{{ message }}</p>
+    {% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+  <footer>Version <code>{{ app_version }}</code> · built by {{ built_by }} · {{ app_env }}</footer>
+</body>
+</html>

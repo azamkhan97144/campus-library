@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Books{% endblock %}
+{% block content %}
+<h1>Books</h1>
+<form class="row" method="get">
+  <label>Search <input name="q" value="{{ term }}" placeholder="Title, author or ISBN"></label>
+  <button>Search</button>
+</form>
+<table>
+  <tr><th>Title</th><th>Author</th><th>ISBN</th><th>Available</th></tr>
+  {% for book in books %}
+  <tr><td>{{ book.title }}</td><td>{{ book.author }}</td><td>{{ book.isbn }}</td>
+    <td>{{ book.available }} of {{ book.copies }}</td></tr>
+  {% else %}<tr><td colspan="4">No books match.</td></tr>{% endfor %}
+</table>
+<h2>Add a book</h2>
+<form class="row" method="post">
+  <label>Title <input name="title" required></label>
+  <label>Author <input name="author" required></label>
+  <label>ISBN <input name="isbn" required></label>
+  <label>Copies <input name="copies" type="number" min="1" value="1" required></label>
+  <button>Add book</button>
+</form>
+{% endblock %}

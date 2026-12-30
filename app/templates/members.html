@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Members{% endblock %}
+{% block content %}
+<h1>Members</h1>
+<table>
+  <tr><th>Name</th><th>Email</th><th>Books on loan</th></tr>
+  {% for member in members %}
+  <tr><td>{{ member.name }}</td><td>{{ member.email }}</td><td>{{ member.active_loans }}</td></tr>
+  {% else %}<tr><td colspan="3">No members yet.</td></tr>{% endfor %}
+</table>
+<h2>Register a member</h2>
+<form class="row" method="post">
+  <label>Name <input name="name" required></label>
+  <label>Email <input name="email" type="email" required></label>
+  <button>Register</button>
+</form>
+{% endblock %}

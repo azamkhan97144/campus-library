@@ -41,6 +41,10 @@ docker stop library && docker rm library
 
 ## How deployment works
 
+![System architecture](docs/diagrams/architecture.png)
+
+More diagrams: [Jenkins pipeline](docs/diagrams/jenkins-pipeline.png), [GitHub Actions pipeline](docs/diagrams/github-actions-pipeline.png).
+
 A push to `main` starts both pipelines. Each one tests the code, builds an image, pushes it to Docker Hub, points the same Azure web app at it, and then checks that `/version` reports the new commit.
 
 | | Jenkins | GitHub Actions |

@@ -13,26 +13,41 @@ cd "$(dirname "$0")/.."
 if [[ -z ${GITHUB_REPO:-} ]]; then
   GITHUB_REPO=$(git remote get-url origin | sed -E 's#.*github\.com[:/]##; s#\.git$##')
 fi
+answers=infra/answers.generated.env   # remembered for the next run, ignored by Git
+# shellcheck disable=SC1090
+if [[ -z ${DOCKERHUB_USERNAME:-}${MY_IP:-} && -f $answers ]]; then source "$answers"; fi
 [[ -n ${DOCKERHUB_USERNAME:-} ]] || read -rp "Docker Hub username: " DOCKERHUB_USERNAME
 [[ -n ${MY_IP:-} ]] || read -rp "Your public IP address: " MY_IP
 [[ $DOCKERHUB_USERNAME =~ ^[a-z0-9_-]+$ ]] || { echo "Enter your Docker Hub username in small letters" >&2; exit 1; }
 [[ $MY_IP =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo "MY_IP must be an IPv4 address like 203.0.113.7" >&2; exit 1; }
 
+printf 'DOCKERHUB_USERNAME=%s\nMY_IP=%s\n' "$DOCKERHUB_USERNAME" "$MY_IP" > "$answers"
+
 RG=${RG:-rg-campus-library}
-VM=vm-jenkins
-VM_SIZE=${VM_SIZE:-Standard_B2s}
+read -ra VM_SIZES <<<"${VM_SIZE:-Standard_B2s Standard_B2as_v2 Standard_B2s_v2 Standard_D2s_v3}"
 SUB=$(az account show --query id -o tsv)
 TENANT=$(az account show --query tenantId -o tsv)
 suffix=$(printf %s "$SUB$GITHUB_REPO" | sha256sum | cut -c1-6)   # globally unique, same on every run
 APP=campus-library-$suffix
 step() { printf '\n==> %s\n' "$*"; }
 
-if [[ -z ${LOCATION:-} ]]; then
-  # Student subscriptions may only use a few regions. Read the first allowed one from the policy.
-  LOCATION=$({ az policy assignment list -o json 2>/dev/null || echo '[]'; } | jq -r '
-    [.[] | .parameters // {} | to_entries[] | select(.key | test("allowedLocations"; "i")) | .value.value[]?][0] // "eastus"')
+# Many subscriptions have no quota in some regions, so build a list and use the first that works:
+# LOCATION if set, else the regions a student policy allows, else regions already in use plus common ones.
+if [[ -n ${LOCATION:-} ]]; then
+  regions=("$LOCATION")
+else
+  mapfile -t regions < <({ az policy assignment list -o json 2>/dev/null || echo '[]'; } | jq -r '
+    [.[] | .parameters // {} | to_entries[] | select(.key | test("allowedLocations"; "i")) | .value.value[]?] | unique[]')
+  if ((${#regions[@]} == 0)); then
+    mapfile -t regions < <({
+      az appservice plan list --query "[].location" -o tsv | tr -d ' ' | tr '[:upper:]' '[:lower:]'
+      printf '%s\n' centralus westus2 westus3 canadacentral northeurope westeurope uksouth swedencentral \
+        francecentral centralindia southeastasia uaenorth australiaeast eastus eastus2
+    } | awk '!seen[$0]++')
+  fi
 fi
-echo "Subscription $SUB, region $LOCATION, web app $APP"
+errors=infra/last-error.generated.log
+echo "Subscription $SUB, web app $APP"
 
 step "Registering resource providers (a few minutes on a new subscription)"
 for provider in Web Compute Network ManagedIdentity Insights; do
@@ -41,24 +56,44 @@ done
 wait
 
 step "Resource group"
-az group create -n "$RG" -l "$LOCATION" -o none
+[[ $(az group exists -n "$RG") == true ]] || az group create -n "$RG" -l "${regions[0]}" -o none
 RG_ID=$(az group show -n "$RG" --query id -o tsv)
+RG_LOCATION=$(az group show -n "$RG" --query location -o tsv)
 
-step "App Service (B1 Linux plan and container web app)"
-az appservice plan create -g "$RG" -n plan-campus-library --is-linux --sku B1 -l "$LOCATION" -o none
-if ! az webapp show -g "$RG" -n "$APP" -o none 2>/dev/null; then
-  az webapp create -g "$RG" -p plan-campus-library -n "$APP" --https-only true \
+step "App Service plan"
+PLAN=plan-campus-library
+create_plan() {
+  local sku region
+  for sku in B1 F1; do   # F1 is the free tier: slower, but enough for a demo
+    for region in "${regions[@]}"; do
+      echo "Trying $sku in $region"
+      if az appservice plan create -g "$RG" -n "$PLAN" --is-linux --sku "$sku" -l "$region" -o none 2>"$errors"; then
+        echo "Created the $sku plan in $region"
+        return
+      fi
+    done
+  done
+  cat "$errors" >&2
+  echo "ERROR: no region accepted the App Service plan. The last reason is above." >&2
+  return 1
+}
+if [[ -z $(az appservice plan list -g "$RG" --query "[?name=='$PLAN'].name" -o tsv) ]]; then create_plan; fi
+
+step "Web app"
+if [[ -z $(az webapp list -g "$RG" --query "[?name=='$APP'].name" -o tsv) ]]; then
+  az webapp create -g "$RG" -p "$PLAN" -n "$APP" --https-only true \
     --container-image-name mcr.microsoft.com/appsvc/staticsite:latest -o none
 fi
 az webapp config appsettings set -g "$RG" -n "$APP" -o none --settings \
   WEBSITES_PORT=8000 APP_ENV=production SEED_DEMO_DATA=true \
   DOCKER_REGISTRY_SERVER_URL=https://index.docker.io SECRET_KEY="$(openssl rand -hex 32)"
-az webapp config set -g "$RG" -n "$APP" --always-on true \
+az webapp config set -g "$RG" -n "$APP" --always-on true -o none 2>"$errors" || echo "Always On is not available on this plan"
+az webapp config set -g "$RG" -n "$APP" \
   --generic-configurations '{"healthCheckPath": "/health"}' -o none
 az webapp log config -g "$RG" -n "$APP" --docker-container-logging filesystem -o none
 
 step "GitHub Actions identity (OIDC, no password)"
-az identity create -g "$RG" -n id-github-actions -l "$LOCATION" -o none
+az identity create -g "$RG" -n id-github-actions -l "$RG_LOCATION" -o none
 CLIENT_ID=$(az identity show -g "$RG" -n id-github-actions --query clientId -o tsv)
 PRINCIPAL_ID=$(az identity show -g "$RG" -n id-github-actions --query principalId -o tsv)
 az role assignment create --assignee-object-id "$PRINCIPAL_ID" --assignee-principal-type ServicePrincipal \
@@ -76,8 +111,9 @@ trust() {
 trust github-ids "$subject_ids"
 trust github-names "$subject_names"
 
-step "Jenkins VM ($VM_SIZE)"
-if ! az vm show -g "$RG" -n "$VM" -o none 2>/dev/null; then
+step "Jenkins VM"
+VM=$(az vm list -g "$RG" --query "[?provisioningState=='Succeeded'].name | [0]" -o tsv)
+if [[ -z $VM ]]; then
   cat > infra/jenkins-vm.generated.sh <<VMSCRIPT
 #!/bin/bash
 set -eux
@@ -93,14 +129,30 @@ docker run -d --name jenkins --restart unless-stopped -p 8080:8080 \\
   campus-jenkins
 VMSCRIPT
   # The VM signs in to Azure with its own managed identity, limited to web apps in this group.
-  az vm create -g "$RG" -n "$VM" -l "$LOCATION" --image Canonical:ubuntu-24_04-lts:server:latest --size "$VM_SIZE" \
-    --admin-username azureuser --generate-ssh-keys --public-ip-sku Standard \
-    --public-ip-address-dns-name "jenkins-$suffix" --nsg nsg-jenkins --nsg-rule NONE \
-    --assign-identity '[system]' --role "Website Contributor" --scope "$RG_ID" \
-    --custom-data infra/jenkins-vm.generated.sh -o none
+  create_vm() {
+    local size region
+    for region in "${regions[@]}"; do
+      for size in "${VM_SIZES[@]}"; do
+        echo "Trying $size in $region"
+        VM=vm-jenkins-$region
+        if az vm create -g "$RG" -n "$VM" -l "$region" --image Canonical:ubuntu-24_04-lts:server:latest --size "$size" \
+          --admin-username azureuser --generate-ssh-keys --public-ip-sku Standard \
+          --public-ip-address-dns-name "jenkins-$suffix" --nsg "nsg-$VM" --nsg-rule NONE \
+          --assign-identity '[system]' --role "Website Contributor" --scope "$RG_ID" \
+          --custom-data infra/jenkins-vm.generated.sh -o none 2>"$errors"; then
+          echo "Created $size in $region"
+          return
+        fi
+      done
+    done
+    cat "$errors" >&2
+    echo "ERROR: no region accepted the Jenkins VM. The last reason is above." >&2
+    return 1
+  }
+  create_vm
 fi
 mapfile -t hooks < <(curl -fsS https://api.github.com/meta | jq -r '.hooks[] | select(contains(":") | not)')
-az network nsg rule create -g "$RG" --nsg-name nsg-jenkins -n allow-jenkins --priority 100 \
+az network nsg rule create -g "$RG" --nsg-name "nsg-$VM" -n allow-jenkins --priority 100 \
   --access Allow --protocol Tcp --destination-port-ranges 8080 \
   --source-address-prefixes "$MY_IP/32" "${hooks[@]}" -o none
 
@@ -129,8 +181,7 @@ Jenkins:         http://$VM_HOST:8080   (ready about 10 minutes after the VM is 
 GitHub webhook:  http://$VM_HOST:8080/github-webhook/
 
 First Jenkins password (keep this one private):
-  az vm run-command invoke -g $RG -n $VM --command-id RunShellScript --query "value[0].message" -o tsv \\
-    --scripts "docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword"
+  bash infra/jenkins-password.sh
 
 When the project has been graded, stop all charges with:
   az group delete -n $RG

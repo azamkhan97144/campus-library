@@ -8,6 +8,7 @@
 # MY_IP is your own public IP (search "what is my ip" on your computer). Only that address
 # and GitHub's webhook servers can reach Jenkins. Optional: GITHUB_REPO, LOCATION, VM_SIZE.
 set -euo pipefail
+trap 'echo "Stopped."; exit 130' INT   # Ctrl+C stops the whole script, not just one step
 cd "$(dirname "$0")/.."
 
 if [[ -z ${GITHUB_REPO:-} ]]; then

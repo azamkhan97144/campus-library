@@ -13,7 +13,7 @@ LOAN_DAYS = 14
 
 def is_overdue(due_on, returned_on, today=None):
     today = today or date.today()
-    return returned_on is None and date.fromisoformat(due_on) < today
+    return returned_on is None and date.fromisoformat(due_on) <= today
 
 
 def all_loans():

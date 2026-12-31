@@ -23,12 +23,32 @@ access = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get
 sys.exit(0 if any("push" in item["actions"] for item in access) else 2)' <<<"$reply"
 }
 
-while true; do
+# The key that "docker login" saved on this computer, if there is one.
+saved_key() {
+  python3 -c '
+import base64, json, os
+try:
+    with open(os.path.expanduser("~/.docker/config.json")) as file:
+        auth = json.load(file)["auths"]["https://index.docker.io/v1/"]["auth"]
+    print(base64.b64decode(auth).decode().partition(":")[2])
+except (OSError, ValueError, KeyError):
+    pass'
+}
+
+token=$(saved_key)
+if [[ $token =~ ^[A-Za-z0-9_-]{20,}$ ]] && check_key "$token"; then
+  echo "KEY OK: using the key from your docker login"
+else
+  token=
+fi
+
+while [[ -z $token ]]; do
   read -rsp "Paste your Docker Hub key (nothing will be shown), then press Enter: " token || exit 1
   echo
   token=${token//[[:space:]]/}
   if ! [[ $token =~ ^[A-Za-z0-9_-]{20,}$ ]]; then
     echo "That is not a key (${#token} characters). It starts with dckr_pat_. Copy it again."
+    token=
     continue
   fi
   result=0
@@ -39,6 +59,7 @@ while true; do
     2) echo "READ-ONLY KEY: make a new key with Read & Write access." ;;
     *) echo "Could not reach Docker Hub. Try again." ;;
   esac
+  token=
 done
 
 script=infra/jenkins-job.generated.sh

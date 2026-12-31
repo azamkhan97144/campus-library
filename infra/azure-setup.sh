@@ -126,6 +126,19 @@ VALUES
 step "GitHub Actions can deploy now. You can enter these while the VM is created."
 github_values
 
+# Refused attempts leave unused network parts behind, and unused public addresses cost money.
+remove_leftovers() {
+  local nic name
+  for nic in $(az network nic list -g "$RG" --query "[?virtualMachine==null && starts_with(name, 'nic-vm-jenkins-')].name" -o tsv); do
+    name=${nic#nic-}
+    echo "Removing unused network parts of $name"
+    az network nic delete -g "$RG" -n "$nic" -o none || continue
+    az network public-ip delete -g "$RG" -n "ip-$name" -o none || true
+    az network vnet delete -g "$RG" -n "vnet-$name" -o none || true
+    az network nsg delete -g "$RG" -n "nsg-$name" -o none || true
+  done
+}
+
 step "Jenkins VM"
 VM=$(az vm list -g "$RG" --query "[?provisioningState=='Succeeded'].name | [0]" -o tsv)
 if [[ -z $VM ]]; then
@@ -180,39 +193,51 @@ VMSCRIPT
     echo "The VM did not start in time (state: $state)" >&2
     return 1
   }
-  # Ask Azure which small x64 sizes (2 CPUs, 4 to 8 GB) this subscription may use, cheapest families first.
-  create_vm() {
-    local size region reason tries=0
-    echo "Asking Azure which server sizes this subscription can use (about a minute)"
-    az vm list-skus --resource-type virtualMachines -o json 2>"$errors" | jq -r --arg want "${VM_SIZE:-}" \
-      --argjson regions "$(printf '%s\n' "${regions[@]}" | jq -R . | jq -s .)" '
-      ["Standard_B2s","Standard_B2als_v2","Standard_B2ls_v2","Standard_B2as_v2","Standard_B2s_v2","Standard_F2s_v2",
-       "Standard_D2as_v4","Standard_D2as_v5","Standard_D2s_v3","Standard_D2s_v4","Standard_D2s_v5","Standard_D2ds_v4"] as $known
-      | (if $want == "" then $known else [$want] end) as $sizes
+  # List the 2-CPU x64 sizes with 4 to 16 GB that this subscription may use AND has unused quota for.
+  find_sizes() {
+    az vm list-skus --resource-type virtualMachines -o json > infra/skus.generated.json || return 1
+    rm -f infra/usage-*.generated.json
+    printf '%s\n' "${regions[@]}" | xargs -P 6 -I{} sh -c \
+      'az vm list-usage -l {} -o json 2>/dev/null | jq -c "map({r: \"{}\", f: (.name.value | ascii_downcase), free: ((.limit | tonumber) - (.currentValue | tonumber))})" > infra/usage-{}.generated.json' || true
+    cat infra/usage-*.generated.json | jq -s 'add // [] | map({key: (.r + "/" + .f), value: .free}) | from_entries' > infra/quota.generated.json
+    jq -r --arg want "${VM_SIZE:-}" --slurpfile quota infra/quota.generated.json '
+      ["Standard_B2s","Standard_B2als_v2","Standard_B2ls_v2","Standard_B2as_v2","Standard_B2s_v2","Standard_A2_v2",
+       "Standard_F2s_v2","Standard_D2as_v4","Standard_D2as_v5","Standard_D2s_v3","Standard_D2s_v4","Standard_D2s_v5"] as $cheap
       | [.[] | select(any(.restrictions[]?; .type == "Location") | not)
-          | .name as $n | .locations[] | ascii_downcase as $r
-          | {n: $n, r: $r, s: ($sizes | index($n)), p: ($regions | index($r))}
-          | select(.s != null and .p != null)]
-      | sort_by(.s, .p)[] | "\(.n) \(.r)"' > infra/sizes.generated.txt
-    echo "Azure lists $(wc -l < infra/sizes.generated.txt) usable size and region pairs"
+          | (.capabilities // [] | map({key: .name, value: .value}) | from_entries) as $c
+          | select($c.vCPUs == "2" and ($c.MemoryGB | tonumber) >= 4 and ($c.MemoryGB | tonumber) <= 16
+              and ($c.CpuArchitectureType // "x64") == "x64" and (($c.HyperVGenerations // "V1,V2") | contains("V2"))
+              and (($c.DiskControllerTypes // "SCSI") | contains("SCSI")))
+          | select(.name | test("^Standard_(B|DS?|E|F|A)2[a-z]*(_v[0-9]+)?$"))
+          | select($want == "" or .name == $want)
+          | .name as $n | (.family | ascii_downcase) as $f | .locations[] | ascii_downcase as $r
+          | select(($quota[0][$r + "/" + $f] // 0) >= 2 and ($quota[0][$r + "/cores"] // 0) >= 2)
+          | {n: $n, r: $r, rank: ($cheap | index($n) // 99), mem: ($c.MemoryGB | tonumber)}]
+      | sort_by(.rank, .mem)[] | "\(.n) \(.r)"' infra/skus.generated.json > infra/sizes.generated.txt
+  }
+  create_vm() {
+    local size region reason tries=0 closed=" "
+    echo "Checking which server sizes have room on this subscription (1 to 2 minutes)"
+    find_sizes 2>"$errors" || { cat "$errors" >&2; return 1; }
+    echo "Found $(wc -l < infra/sizes.generated.txt) size and region pairs with room"
     while read -r size region <&3; do
-      if ((++tries > 25)); then break; fi
+      [[ $closed != *" $region "* ]] || continue
+      if ((++tries > 8)); then break; fi
       echo "Trying $size in $region"
       if start_vm "$size" "$region" 2>"$errors"; then
         echo "Created $size in $region"
         return
       fi
-      reason=$(grep -vi '^warning' "$errors" | tr -s '\n ' ' ' || true)
+      reason=$(grep -vi '^warning' "$errors" | tr -d '\r' | tr -s '\n ' ' ' || true)
       echo "  refused: ${reason:0:300}"
-      # Only capacity and quota problems can be solved by another size or region.
-      grep -qiE 'SkuNotAvailable|quota|capacity|Allocation|not available|cores|limit' "$errors" || break
+      if grep -qiE 'RequestDisallowed|locationineligible' "$errors"; then closed+="$region "; fi
     done 3< infra/sizes.generated.txt
-    cat "$errors" >&2
-    echo "ERROR: could not create the Jenkins VM. The last reason is above." >&2
+    echo "ERROR: this subscription has no room for the Jenkins VM." >&2
     return 1
   }
-  create_vm
+  create_vm || { remove_leftovers; exit 1; }
 fi
+remove_leftovers
 # The VM signs in to Azure with its own managed identity, limited to web apps in this group.
 az role assignment create --assignee-object-id "$(az vm show -g "$RG" -n "$VM" --query identity.principalId -o tsv)" \
   --assignee-principal-type ServicePrincipal --role "Website Contributor" --scope "$RG_ID" -o none

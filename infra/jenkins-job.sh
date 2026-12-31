@@ -4,10 +4,42 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 RG=${RG:-rg-campus-library}
-read -rsp "Paste your Docker Hub key (nothing will be shown), then press Enter: " token
-echo
-token=${token//[[:space:]]/}
-[[ $token =~ ^[A-Za-z0-9_-]{20,}$ ]] || { echo "That does not look like a Docker Hub key. It starts with dckr_pat_" >&2; exit 1; }
+REPO=azamkhan9714/campus-library
+
+# Asks Docker Hub whether the key works and may publish. The key goes in through stdin, so it never shows in the process list.
+check_key() {
+  local reply
+  reply=$(curl -s -m 20 -K - "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$REPO:pull,push" <<<"user = \"${REPO%%/*}:$1\"") || return 3
+  python3 -c '
+import base64, json, sys
+try:
+    reply = json.load(sys.stdin)
+except ValueError:
+    sys.exit(3)
+if "token" not in reply:
+    sys.exit(1)
+part = reply["token"].split(".")[1]
+access = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("access", [])
+sys.exit(0 if any("push" in item["actions"] for item in access) else 2)' <<<"$reply"
+}
+
+while true; do
+  read -rsp "Paste your Docker Hub key (nothing will be shown), then press Enter: " token || exit 1
+  echo
+  token=${token//[[:space:]]/}
+  if ! [[ $token =~ ^[A-Za-z0-9_-]{20,}$ ]]; then
+    echo "That is not a key (${#token} characters). It starts with dckr_pat_. Copy it again."
+    continue
+  fi
+  result=0
+  check_key "$token" || result=$?
+  case $result in
+    0) echo "KEY OK"; break ;;
+    1) echo "WRONG KEY: Docker Hub refused it (${#token} characters pasted). Copy the whole key again, or make a new one." ;;
+    2) echo "READ-ONLY KEY: make a new key with Read & Write access." ;;
+    *) echo "Could not reach Docker Hub. Try again." ;;
+  esac
+done
 
 script=infra/jenkins-job.generated.sh
 trap 'rm -f "$script"' EXIT

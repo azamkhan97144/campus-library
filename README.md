@@ -8,7 +8,7 @@ A small library management system, deployed to Microsoft Azure by two independen
 | --- | --- |
 | Books | Add books, search by title, author or ISBN, see how many copies are available |
 | Members | Register members, see how many books each one has on loan |
-| Loans | Lend a book for 14 days, return it, flag overdue loans, refuse to lend a copy that is already out |
+| Loans | Lend a book for 21 days, return it, flag overdue loans, refuse to lend a copy that is already out |
 | Dashboard | Totals and the most urgent open loans |
 
 `/health` reports whether the app and its database work. `/version` reports which image is running and which pipeline built it.

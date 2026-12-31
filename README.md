@@ -45,6 +45,8 @@ docker stop library && docker rm library
 
 More diagrams: [Jenkins pipeline](docs/diagrams/jenkins-pipeline.png), [GitHub Actions pipeline](docs/diagrams/github-actions-pipeline.png).
 
+[Project report (PDF)](docs/report/Campus-Library-Report.pdf) and [screenshots](docs/screenshots).
+
 A push to `main` starts both pipelines. Each one tests the code, builds an image, pushes it to Docker Hub, points the same Azure web app at it, and then checks that `/version` reports the new commit.
 
 | | Jenkins | GitHub Actions |

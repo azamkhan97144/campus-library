@@ -143,7 +143,43 @@ docker run -d --name jenkins --restart unless-stopped -p 8080:8080 \\
   -e AZURE_RESOURCE_GROUP='$RG' -e AZURE_WEBAPP_NAME='$APP' -e DOCKERHUB_USERNAME='$DOCKERHUB_USERNAME' \\
   campus-jenkins
 VMSCRIPT
-  # The VM signs in to Azure with its own managed identity, limited to web apps in this group.
+  [[ -f ~/.ssh/id_rsa.pub ]] || ssh-keygen -q -t rsa -b 4096 -N '' -f ~/.ssh/id_rsa
+  # Built from single steps, because "az vm create" can hide the reason when Azure refuses a request.
+  start_vm() {
+    local size=$1 region=$2 nic state
+    VM=vm-jenkins-$region
+    az network nsg create -g "$RG" -n "nsg-$VM" -l "$region" -o none || return 1
+    az network vnet create -g "$RG" -n "vnet-$VM" -l "$region" --subnet-name default -o none || return 1
+    az network public-ip create -g "$RG" -n "ip-$VM" -l "$region" --sku Standard --dns-name "jenkins-$suffix" -o none || return 1
+    az network nic create -g "$RG" -n "nic-$VM" -l "$region" --vnet-name "vnet-$VM" --subnet default \
+      --public-ip-address "ip-$VM" --network-security-group "nsg-$VM" -o none || return 1
+    nic=$(az network nic show -g "$RG" -n "nic-$VM" --query id -o tsv) || return 1
+    jq -n --arg region "$region" --arg size "$size" --arg nic "$nic" --arg key "$(cat ~/.ssh/id_rsa.pub)" \
+      --arg script "$(base64 -w0 infra/jenkins-vm.generated.sh)" '{
+        location: $region, identity: {type: "SystemAssigned"},
+        properties: {
+          hardwareProfile: {vmSize: $size},
+          storageProfile: {
+            imageReference: {publisher: "Canonical", offer: "ubuntu-24_04-lts", sku: "server", version: "latest"},
+            osDisk: {createOption: "FromImage", deleteOption: "Delete", managedDisk: {storageAccountType: "StandardSSD_LRS"}}},
+          osProfile: {
+            computerName: "jenkins", adminUsername: "azureuser", customData: $script,
+            linuxConfiguration: {disablePasswordAuthentication: true,
+              ssh: {publicKeys: [{path: "/home/azureuser/.ssh/authorized_keys", keyData: $key}]}}},
+          networkProfile: {networkInterfaces: [{id: $nic}]}}}' > infra/vm.generated.json
+    az rest --method put --body @infra/vm.generated.json -o none \
+      --url "https://management.azure.com$RG_ID/providers/Microsoft.Compute/virtualMachines/$VM?api-version=2024-07-01" || return 1
+    for _ in {1..40}; do
+      state=$(az vm show -g "$RG" -n "$VM" --query provisioningState -o tsv) || return 1
+      case $state in
+        Succeeded) return 0 ;;
+        Failed) az vm get-instance-view -g "$RG" -n "$VM" --query "instanceView.statuses[].message" -o tsv >&2; return 1 ;;
+      esac
+      sleep 8
+    done
+    echo "The VM did not start in time (state: $state)" >&2
+    return 1
+  }
   # Ask Azure which small x64 sizes (2 CPUs, 4 to 8 GB) this subscription may use, cheapest families first.
   create_vm() {
     local size region reason tries=0
@@ -162,19 +198,14 @@ VMSCRIPT
     while read -r size region <&3; do
       if ((++tries > 25)); then break; fi
       echo "Trying $size in $region"
-      VM=vm-jenkins-$region
-      if az vm create -g "$RG" -n "$VM" -l "$region" --image Canonical:ubuntu-24_04-lts:server:latest --size "$size" \
-        --admin-username azureuser --generate-ssh-keys --public-ip-sku Standard \
-        --public-ip-address-dns-name "jenkins-$suffix" --nsg "nsg-$VM" --nsg-rule NONE \
-        --assign-identity '[system]' --role "Website Contributor" --scope "$RG_ID" \
-        --custom-data infra/jenkins-vm.generated.sh -o none 2>"$errors"; then
+      if start_vm "$size" "$region" 2>"$errors"; then
         echo "Created $size in $region"
         return
       fi
       reason=$(grep -vi '^warning' "$errors" | tr -s '\n ' ' ' || true)
-      echo "  refused: ${reason:0:260}"
+      echo "  refused: ${reason:0:300}"
       # Only capacity and quota problems can be solved by another size or region.
-      grep -qiE 'SkuNotAvailable|quota|capacity|Allocation|not available|cores' "$errors" || break
+      grep -qiE 'SkuNotAvailable|quota|capacity|Allocation|not available|cores|limit' "$errors" || break
     done 3< infra/sizes.generated.txt
     cat "$errors" >&2
     echo "ERROR: could not create the Jenkins VM. The last reason is above." >&2
@@ -182,6 +213,9 @@ VMSCRIPT
   }
   create_vm
 fi
+# The VM signs in to Azure with its own managed identity, limited to web apps in this group.
+az role assignment create --assignee-object-id "$(az vm show -g "$RG" -n "$VM" --query identity.principalId -o tsv)" \
+  --assignee-principal-type ServicePrincipal --role "Website Contributor" --scope "$RG_ID" -o none
 mapfile -t hooks < <(curl -fsS https://api.github.com/meta | jq -r '.hooks[] | select(contains(":") | not)')
 az network nsg rule create -g "$RG" --nsg-name "nsg-$VM" -n allow-jenkins --priority 100 \
   --access Allow --protocol Tcp --destination-port-ranges 8080 \

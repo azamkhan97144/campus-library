@@ -1,5 +1,6 @@
 // AZURE_RESOURCE_GROUP, AZURE_WEBAPP_NAME and DOCKERHUB_USERNAME are set on the Jenkins
-// container by infra/azure-setup.sh. The only stored secret is the "dockerhub" credential.
+// container by infra/azure-setup.sh or jenkins/start.sh. Secrets stay in the Jenkins credential store:
+// "dockerhub" always, and "azure" only when Jenkins runs outside Azure.
 pipeline {
     agent any
 
@@ -67,11 +68,18 @@ pipeline {
         }
         stage('Deployment') {
             steps {
-                // The VM's managed identity signs in, so Jenkins holds no Azure password.
-                sh '''
-                    az login --identity --output none
-                    SKIP_VERIFY=1 scripts/deploy.sh "$IMAGE" "$TAG"
-                '''
+                script {
+                    if (env.AZURE_TENANT_ID) {
+                        // Jenkins outside Azure: a service principal kept in the Jenkins credential store.
+                        withCredentials([usernamePassword(credentialsId: 'azure', usernameVariable: 'AZ_APP', passwordVariable: 'AZ_SECRET')]) {
+                            sh 'az login --service-principal --username "$AZ_APP" --password="$AZ_SECRET" --tenant "$AZURE_TENANT_ID" --output none'
+                        }
+                    } else {
+                        // Jenkins on the Azure VM: its managed identity signs in, with no password at all.
+                        sh 'az login --identity --output none'
+                    }
+                }
+                sh 'SKIP_VERIFY=1 scripts/deploy.sh "$IMAGE" "$TAG"'
             }
         }
         stage('Verification') {

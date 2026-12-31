@@ -8,7 +8,8 @@ from .members import all_members
 
 bp = Blueprint("loans", __name__, url_prefix="/loans")
 
-LOAN_DAYS = 14
+AZAM KHAN = 22
+
 
 
 def is_overdue(due_on, returned_on, today=None):

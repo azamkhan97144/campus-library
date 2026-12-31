@@ -23,9 +23,19 @@ jobs:
             python3 -m venv /tmp/v && /tmp/v/bin/pip --version'
       - name: Start Jenkins and validate the Jenkinsfile
         run: |
-          docker run -d --name jenkins -p 8080:8080 -e JAVA_OPTS=-Djenkins.install.runSetupWizard=false campus-jenkins
+          docker run -d --name jenkins -p 8080:8080 -e DOCKERHUB_USERNAME=test -e JAVA_OPTS=-Djenkins.install.runSetupWizard=false campus-jenkins
           curl -s -o /dev/null --retry 40 --retry-delay 3 --retry-all-errors -f http://localhost:8080/login || { docker logs jenkins; exit 1; }
           docker logs jenkins 2>&1 | grep -i "failed loading plugin" && exit 1
           result=$(curl -s -F "jenkinsfile=<Jenkinsfile" http://localhost:8080/pipeline-model-converter/validate)
           echo "$result"
           grep -q "successfully validated" <<<"$result"
+      - name: Configure the pipeline job the way infra/jenkins-job.sh does
+        run: |
+          DOCKERHUB_TOKEN=dckr_pat_test_value_0000000000 bash -s < jenkins/configure.sh
+          curl -sf http://localhost:8080/credentials/store/system/domain/_/api/json?depth=1 | tee /dev/stderr | grep -q '"id":"dockerhub"'
+          for _ in {1..30}; do
+            build=$(curl -s http://localhost:8080/job/campus-library/1/consoleText || true)
+            if grep -q "Image tag for this run" <<<"$build"; then echo "The first build checked out the code"; exit 0; fi
+            sleep 3
+          done
+          echo "$build"; docker logs --tail 50 jenkins; exit 1

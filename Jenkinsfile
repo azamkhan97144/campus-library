@@ -8,7 +8,10 @@ pipeline {
         string(name: 'ROLLBACK_TAG', defaultValue: '',
                description: 'Redeploy this existing image tag (e.g. jenkins-abc1234). Leave empty to build main.')
     }
-    triggers { githubPush() }
+    triggers {
+        githubPush()                 // starts at once when a GitHub webhook is set up
+        pollSCM('H/2 * * * *')       // otherwise looks for new commits every two minutes
+    }
     options {
         disableConcurrentBuilds()
         timestamps()
